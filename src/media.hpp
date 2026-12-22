@@ -7,12 +7,10 @@ struct Media {
     fs::path path;
     bool video = false;
     double duration = 0;
-    double cursor = 0;
 };
 
-struct Shot {
+struct Slot {
     size_t media;
-    double offset;
     bool loop;
     long frames;
 };
@@ -31,5 +29,5 @@ struct MediaReport {
 
 void printMediaReport(const MediaReport& report);
 std::vector<Media> collectMedia(const fs::path& folder, const fs::path& moviePath, bool shuffle);
-void dropUnreadableMedia(std::vector<Media>& media, size_t used, int jobs, MediaReport& report);
-std::vector<Shot> assignShots(std::vector<Media>& media, const std::vector<long>& bounds, int fps);
+void dropUnreadableMedia(std::vector<Media>& media, int jobs, MediaReport& report);
+std::vector<Slot> assignSlots(const std::vector<Media>& media, const std::vector<long>& bounds, int fps);

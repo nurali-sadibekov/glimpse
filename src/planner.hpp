@@ -3,4 +3,4 @@
 
 #include "audio.hpp"
 
-std::vector<long> planShotBounds(const Rhythm& rhythm, double minShot, int fps, size_t mediaCount);
+std::vector<long> planBounds(const Rhythm& rhythm, int fps, size_t count);

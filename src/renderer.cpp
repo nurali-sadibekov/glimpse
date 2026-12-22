@@ -15,9 +15,9 @@ fs::path segmentPath(const fs::path& tmp, size_t s) { return tmp / ("seg" + std:
 
 }
 
-void renderShots(const Config& cfg, const std::vector<Media>& media, const std::vector<Shot>& shots, const fs::path& tmp,
+void renderSlots(const Config& cfg, const std::vector<Media>& media, const std::vector<Slot>& slots, const fs::path& tmp,
                  int jobs, MediaReport& report) {
-    const size_t total = shots.size();
+    const size_t total = slots.size();
     std::vector<char> usedFlags(media.size(), 0);
     std::string W = std::to_string(cfg.width), H = std::to_string(cfg.height), F = std::to_string(cfg.fps);
     std::string vf = "scale=-2:" + H + ":flags=lanczos,crop=min(iw\\," + W + "):ih,pad=" + W + ":" + H +
@@ -31,11 +31,10 @@ void renderShots(const Config& cfg, const std::vector<Media>& media, const std::
 
     parallelFor(total, jobs, [&](size_t s) {
         if (failed) return;
-        const Shot& sh = shots[s];
+        const Slot& sh = slots[s];
         double len = (double)sh.frames / cfg.fps;
         for (size_t attempt = 0; attempt < std::min<size_t>(media.size(), 8); attempt++) {
             size_t mi = sh.media;
-            double off = sh.offset;
             bool loop = sh.loop;
             if (attempt > 0) {
                 std::lock_guard<std::mutex> lk(badMutex);
@@ -45,7 +44,6 @@ void renderShots(const Config& cfg, const std::vector<Media>& media, const std::
                     if (!bad[mi]) break;
                 }
                 if (k == media.size()) break;
-                off = 0;
                 loop = media[mi].video && media[mi].duration < len + 0.1;
             } else {
                 std::lock_guard<std::mutex> lk(badMutex);
@@ -57,10 +55,6 @@ void renderShots(const Config& cfg, const std::vector<Media>& media, const std::
             std::vector<Native> a = {nat("-v"), nat("error"), nat("-y")};
             auto add = [&](const std::string& x) { a.push_back(nat(x)); };
             if (m.video) {
-                if (off > 0) {
-                    add("-ss");
-                    add(fmt("%.3f", off));
-                }
                 if (loop) {
                     add("-stream_loop");
                     add("-1");
@@ -98,7 +92,7 @@ void renderShots(const Config& cfg, const std::vector<Media>& media, const std::
                 double el = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
                 std::lock_guard<std::mutex> lk(ioMutex);
                 usedFlags[mi] = 1;
-                std::cout << "\rRendering shot " << d << "/" << total << "  elapsed " << hms(el) << "  ETA "
+                std::cout << "\rRendering file " << d << "/" << total << "  elapsed " << hms(el) << "  ETA "
                           << hms(el / d * (total - d)) << "   " << std::flush;
                 return;
             }
@@ -114,7 +108,7 @@ void renderShots(const Config& cfg, const std::vector<Media>& media, const std::
         }
         std::lock_guard<std::mutex> lk(ioMutex);
         failed = true;
-        if (failMsg.empty()) failMsg = "Could not render shot " + std::to_string(s + 1) + ": no usable media left.";
+        if (failMsg.empty()) failMsg = "Could not render file " + std::to_string(s + 1) + ": no usable media left.";
     });
     std::cout << "\n";
     for (size_t i = 0; i < media.size(); i++) {
@@ -126,10 +120,10 @@ void renderShots(const Config& cfg, const std::vector<Media>& media, const std::
     if (failed) throw Fatal(failMsg.empty() ? "Rendering failed." : failMsg);
 }
 
-void muxMovie(const fs::path& tmp, size_t shotCount, const fs::path& audioPath, double duration, const fs::path& moviePath) {
+void muxMovie(const fs::path& tmp, size_t count, const fs::path& audioPath, double duration, const fs::path& moviePath) {
     {
         std::ofstream list(tmp / "list.txt", std::ios::binary);
-        for (size_t s = 0; s < shotCount; s++) {
+        for (size_t s = 0; s < count; s++) {
             std::string sp = fs::absolute(segmentPath(tmp, s)).generic_u8string(), esc;
             for (char c : sp) {
                 if (c == '\'') esc += "'\\''";

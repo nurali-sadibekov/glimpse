@@ -5,51 +5,27 @@
 #include <iostream>
 #include <numeric>
 
+#include "util.hpp"
+
 namespace {
 
-struct Level {
-    int high, mid, low;
-    bool halfBeats;
-    bool relaxMinShot;
+struct Candidate {
+    long frame;
+    double weight;
 };
 
-std::vector<double> chooseCuts(const std::vector<double>& beats, const std::vector<double>& intensity, double lowT,
-                               double highT, const Level& lv, double duration, double minShot) {
-    std::vector<double> cuts;
-    size_t nb = beats.size();
-    double last = 0;
-    int bi = -1;
-    while (true) {
-        size_t idx = (size_t)std::max(bi, 0);
-        if (idx >= nb) break;
-        int k = intensity[idx] >= highT ? lv.high : intensity[idx] > lowT ? lv.mid : lv.low;
-        int j = bi + k;
-        while ((size_t)j < nb && beats[j] - last < minShot) j++;
-        if ((size_t)j >= nb || duration - beats[j] < minShot) break;
-        cuts.push_back(beats[j]);
-        last = beats[j];
-        bi = j;
-    }
-    return cuts;
 }
 
-std::vector<long> toFrameBounds(const std::vector<double>& cuts, double duration, int fps) {
-    long totalFrames = std::lround(duration * fps);
-    std::vector<long> bounds = {0};
-    for (double c : cuts) {
-        long f = std::lround(c * fps);
-        if (f > bounds.back() && f < totalFrames) bounds.push_back(f);
-    }
-    bounds.push_back(totalFrames);
-    return bounds;
-}
-
-}
-
-std::vector<long> planShotBounds(const Rhythm& rhythm, double minShot, int fps, size_t mediaCount) {
+std::vector<long> planBounds(const Rhythm& rhythm, int fps, size_t count) {
     const std::vector<double>& beats = rhythm.beats;
     const std::vector<double>& env = rhythm.env;
-    size_t nb = beats.size();
+    const size_t nb = beats.size();
+    const long total = std::lround(rhythm.duration * fps);
+
+    if ((long)count > total)
+        throw Fatal("Too many files (" + std::to_string(count) + ") for a " + hms(rhythm.duration) + " movie at " +
+                    std::to_string(fps) + " fps: every file needs at least one frame.");
+    if (count == 1) return {0, total};
 
     std::vector<double> inten(nb, 0.0), sm(nb);
     for (size_t i = 0; i < nb; i++) {
@@ -66,38 +42,69 @@ std::vector<long> planShotBounds(const Rhythm& rhythm, double minShot, int fps, 
     std::vector<double> sorted = sm;
     std::sort(sorted.begin(), sorted.end());
     double lowT = sorted[nb / 3], highT = sorted[nb * 2 / 3];
+    auto weightOf = [&](size_t beat) { return sm[beat] >= highT ? 4.0 : sm[beat] > lowT ? 2.0 : 1.0; };
 
-    std::vector<double> halfBeats, halfIntensity;
-    for (size_t i = 0; i < nb; i++) {
-        halfBeats.push_back(beats[i]);
-        halfIntensity.push_back(sm[i]);
-        double next = i + 1 < nb ? beats[i + 1] : beats[i] + (nb > 1 ? beats[i] - beats[i - 1] : 0.5);
-        if (next < rhythm.duration) {
-            halfBeats.push_back((beats[i] + next) / 2);
-            halfIntensity.push_back(sm[i]);
+    auto beatCandidates = [&](int parts) {
+        std::vector<Candidate> c;
+        long lastFrame = 0;
+        for (size_t i = 0; i < nb; i++) {
+            double next = i + 1 < nb ? beats[i + 1] : beats[i] + (nb > 1 ? beats[i] - beats[i - 1] : 0.5);
+            for (int s = 0; s < parts; s++) {
+                long f = std::lround((beats[i] + (next - beats[i]) * s / parts) * fps);
+                if (f > lastFrame && f < total) {
+                    c.push_back({f, weightOf(i)});
+                    lastFrame = f;
+                }
+            }
         }
+        return c;
+    };
+
+    auto frameCandidates = [&]() {
+        std::vector<Candidate> c;
+        for (long f = 1; f < total; f++) {
+            size_t beat = (size_t)std::max<long>(0, std::upper_bound(beats.begin(), beats.end(), (double)f / fps) - beats.begin() - 1);
+            c.push_back({f, weightOf(beat)});
+        }
+        return c;
+    };
+
+    const size_t need = count - 1;
+    std::vector<Candidate> cands;
+    int level = 0;
+    for (; level <= 3; level++) {
+        cands = beatCandidates(1 << level);
+        if (cands.size() >= need) break;
+    }
+    bool frameGrid = false;
+    if (cands.size() < need) {
+        cands = frameCandidates();
+        frameGrid = true;
     }
 
-    const Level levels[] = {{1, 2, 4, false, false}, {1, 2, 2, false, false}, {1, 1, 2, false, false},
-                            {1, 1, 1, false, true},  {1, 1, 1, true, true}};
-    std::vector<long> bounds;
-    size_t levelUsed = 0;
-    for (size_t li = 0; li < sizeof levels / sizeof levels[0]; li++) {
-        const Level& lv = levels[li];
-        double ms = lv.relaxMinShot ? std::min(minShot, 0.3) : minShot;
-        std::vector<double> cuts = lv.halfBeats
-                                       ? chooseCuts(halfBeats, halfIntensity, lowT, highT, lv, rhythm.duration, ms)
-                                       : chooseCuts(beats, sm, lowT, highT, lv, rhythm.duration, ms);
-        bounds = toFrameBounds(cuts, rhythm.duration, fps);
-        levelUsed = li;
-        if (bounds.size() - 1 >= mediaCount) break;
+    std::vector<double> cum(cands.size());
+    double running = 0;
+    for (size_t i = 0; i < cands.size(); i++) {
+        running += cands[i].weight;
+        cum[i] = running;
     }
 
-    size_t shots = bounds.size() - 1;
-    if (levelUsed > 0) std::cout << "Shortened shots so that all " << mediaCount << " media files fit.\n";
-    if (shots < mediaCount)
-        std::cout << "Warning: the music is too short for all files; only " << shots << " of " << mediaCount
-                  << " fit.\n";
-    std::cout << "Planned " << shots << " shots.\n";
+    std::vector<size_t> pick(need);
+    for (size_t j = 1; j <= need; j++) {
+        double target = (double)j * running / (double)count;
+        pick[j - 1] = (size_t)(std::lower_bound(cum.begin(), cum.end(), target - 1e-9) - cum.begin());
+        if (pick[j - 1] >= cands.size()) pick[j - 1] = cands.size() - 1;
+    }
+    for (size_t j = 1; j < need; j++) pick[j] = std::max(pick[j], pick[j - 1] + 1);
+    for (size_t j = need; j-- > 0;) pick[j] = std::min(pick[j], j + 1 < need ? pick[j + 1] - 1 : cands.size() - 1);
+
+    std::vector<long> bounds = {0};
+    for (size_t p : pick) bounds.push_back(cands[p].frame);
+    bounds.push_back(total);
+
+    std::cout << "Fitting " << count << " media files to the music (average " << fmt("%.2f", rhythm.duration / count)
+              << " s per file).\n";
+    if (frameGrid) std::cout << "Warning: more files than the beats allow; some cuts are not exactly on a beat.\n";
+    else if (level > 0) std::cout << "More files than beats: cutting on 1/" << (1 << level) << " of a beat.\n";
     return bounds;
 }

@@ -51,10 +51,8 @@ std::vector<Media> collectMedia(const fs::path& folder, const fs::path& moviePat
 
 void printMediaReport(const MediaReport& report) {
     size_t used = report.usedImages + report.usedVideos;
-    size_t spare = report.found - std::min(report.found, used + report.problems.size());
     std::cout << "\nMedia used: " << used << " of " << report.found << " files (" << report.usedImages << " images, "
               << report.usedVideos << " videos)\n";
-    if (spare) std::cout << "Not needed (the music has fewer shots than files): " << spare << "\n";
     if (!report.problems.empty()) {
         std::cout << "Skipped because of problems: " << report.problems.size() << "\n";
         for (const MediaProblem& p : report.problems)
@@ -62,11 +60,10 @@ void printMediaReport(const MediaReport& report) {
     }
 }
 
-void dropUnreadableMedia(std::vector<Media>& media, size_t used, int jobs, MediaReport& report) {
-    used = std::min(used, media.size());
+void dropUnreadableMedia(std::vector<Media>& media, int jobs, MediaReport& report) {
     std::vector<char> ok(media.size(), 1);
     std::vector<std::string> reason(media.size());
-    parallelFor(used, jobs, [&](size_t i) {
+    parallelFor(media.size(), jobs, [&](size_t i) {
         if (!media[i].video) {
             ProcResult r = ffmpeg({nat("-v"), nat("error"), nat("-i"), media[i].path.native(), nat("-frames:v"), nat("1"),
                                    nat("-f"), nat("null"), nat("-")},
@@ -106,24 +103,12 @@ void dropUnreadableMedia(std::vector<Media>& media, size_t used, int jobs, Media
     if (media.empty()) throw Fatal("No usable media files.");
 }
 
-std::vector<Shot> assignShots(std::vector<Media>& media, const std::vector<long>& bounds, int fps) {
-    size_t n = bounds.size() - 1;
-    std::vector<Shot> shots(n);
-    for (size_t s = 0; s < n; s++) {
-        Media& m = media[s % media.size()];
-        long frames = bounds[s + 1] - bounds[s];
-        double len = (double)frames / fps, off = 0;
-        bool loop = false;
-        if (m.video) {
-            if (m.duration > len + 0.1) {
-                off = m.cursor;
-                if (off + len > m.duration) off = 0;
-                m.cursor = off + len;
-            } else {
-                loop = true;
-            }
-        }
-        shots[s] = {s % media.size(), off, loop, frames};
+std::vector<Slot> assignSlots(const std::vector<Media>& media, const std::vector<long>& bounds, int fps) {
+    std::vector<Slot> slots(media.size());
+    for (size_t i = 0; i < media.size(); i++) {
+        long frames = bounds[i + 1] - bounds[i];
+        bool loop = media[i].video && media[i].duration < (double)frames / fps + 0.1;
+        slots[i] = {i, loop, frames};
     }
-    return shots;
+    return slots;
 }

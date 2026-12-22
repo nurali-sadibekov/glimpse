@@ -14,9 +14,33 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <shellapi.h>
+#else
+#include <unistd.h>
 #endif
 
 namespace {
+
+bool colorEnabled() {
+#ifdef _WIN32
+    HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
+    DWORD mode = 0;
+    if (h == INVALID_HANDLE_VALUE || !GetConsoleMode(h, &mode)) return false;
+    return SetConsoleMode(h, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0;
+#else
+    return isatty(1) != 0;
+#endif
+}
+
+bool ownsConsole() {
+#ifdef _WIN32
+    DWORD pid;
+    return GetConsoleProcessList(&pid, 1) == 1;
+#else
+    return false;
+#endif
+}
+
+std::string green(const std::string& text, bool on) { return on ? "\033[32m" + text + "\033[0m" : text; }
 
 struct TmpGuard {
     fs::path path;
@@ -35,8 +59,9 @@ void requireTools() {
 
 int run(const fs::path& configPath) {
     Config cfg = loadConfig(configPath);
-    std::cout << "Config:\n";
-    for (const std::string& l : cfg.lines) std::cout << l << "\n";
+    bool color = colorEnabled();
+    std::cout << green("Config:", color) << "\n";
+    for (const std::string& l : cfg.lines) std::cout << green(l, color) << "\n";
     std::cout << "\n";
     requireTools();
 
@@ -61,14 +86,13 @@ int run(const fs::path& configPath) {
     MediaReport report;
     std::vector<Media> media = collectMedia(cfg.mediaPath, moviePath, cfg.shuffle);
     report.found = media.size();
+    dropUnreadableMedia(media, jobs, report);
     Rhythm rhythm = analyzeRhythm(cfg.audioPath);
-    std::vector<long> bounds = planShotBounds(rhythm, cfg.minShot, cfg.fps, media.size());
+    std::vector<long> bounds = planBounds(rhythm, cfg.fps, media.size());
+    std::vector<Slot> slots = assignSlots(media, bounds, cfg.fps);
 
-    dropUnreadableMedia(media, bounds.size() - 1, jobs, report);
-    std::vector<Shot> shots = assignShots(media, bounds, cfg.fps);
-
-    renderShots(cfg, media, shots, tmp, jobs, report);
-    muxMovie(tmp, shots.size(), cfg.audioPath, rhythm.duration, moviePath);
+    renderSlots(cfg, media, slots, tmp, jobs, report);
+    muxMovie(tmp, slots.size(), cfg.audioPath, rhythm.duration, moviePath);
     printMediaReport(report);
     return 0;
 }
@@ -90,12 +114,18 @@ int main(int argc, char** argv) {
 #endif
     std::signal(SIGINT, [](int) { g_cancel = true; });
     std::signal(SIGTERM, [](int) { g_cancel = true; });
+    int code = 1;
     try {
-        return run(configPath);
+        code = run(configPath);
     } catch (const Fatal& e) {
         std::cerr << "Error: " << e.what() << "\n";
     } catch (const std::exception& e) {
         std::cerr << "Unexpected error: " << e.what() << "\n";
     }
-    return 1;
+    if (ownsConsole()) {
+        std::cout << "\nPress Enter to close..." << std::flush;
+        std::cin.clear();
+        std::cin.get();
+    }
+    return code;
 }

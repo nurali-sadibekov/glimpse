@@ -39,7 +39,6 @@ Config loadConfig(const fs::path& path) {
             else if (k == "width") c.width = (int)num(v);
             else if (k == "height") c.height = (int)num(v);
             else if (k == "fps") c.fps = (int)num(v);
-            else if (k == "min_shot_seconds") c.minShot = num(v);
             else if (k == "shuffle") c.shuffle = (lower(v) == "1" || lower(v) == "true" || lower(v) == "yes");
             else if (k == "crf") c.crf = (int)num(v);
             else std::cerr << "Warning: unknown config key '" << k << "' (line " << lineNo << ")\n";
@@ -53,7 +52,6 @@ Config loadConfig(const fs::path& path) {
     if (c.width < 16 || c.width > 7680) bad.push_back("width must be 16..7680");
     if (c.height < 16 || c.height > 7680) bad.push_back("height must be 16..7680");
     if (c.fps < 1 || c.fps > 240) bad.push_back("fps must be 1..240");
-    if (c.minShot < 0.1 || c.minShot > 60) bad.push_back("min_shot_seconds must be 0.1..60");
     if (c.crf < 0 || c.crf > 51) bad.push_back("crf must be 0..51");
     if (!bad.empty()) {
         std::string m = "Invalid config:";
